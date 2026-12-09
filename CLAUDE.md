@@ -73,7 +73,7 @@ gitignored and exists ONLY locally. Never delete or `git clean` it;
 
 ## Conventions
 
-- Python: PEP 8, pylint-clean.
+- Python: PEP 8, PEP 20 (the Zen of Python), pylint-clean.
 - Shell scripts: POSIX `sh`, `set -u`, start with `cd "$(dirname "$0")/.."`
   so they run from any directory; live in `scripts/`.
 - Workflow: branch → push → PR to `main`; the user merges PRs on GitHub
