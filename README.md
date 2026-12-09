@@ -20,11 +20,13 @@ recipe-book/
 │   ├── book_to_pdf.py     # Compiles a full recipe book PDF
 │   ├── menu_to_pdf.py     # Generates a menu-card PDF
 │   ├── shopping_list_to_pdf.py  # Generates a check-box shopping-list PDF
+│   ├── common.py          # Shared fonts, JSON loading, schema validation, and CLI options
 │   ├── layouts.py         # Page layout strategies
 │   ├── themes.py          # Visual themes
 │   └── check_glyphs.py    # Verifies font glyph coverage for recipe/book text
 ├── output/           # Generated PDFs, mirroring data/ (recipes/, books/, menus/, shopping-lists/)
 ├── fonts/            # Fonts shipped with the project (see Dependencies)
+├── setup.cfg         # pylint/pycodestyle settings (99-character line limit)
 ├── scripts/
 │   ├── gen_all.sh        # Batch script to generate everything
 │   ├── publish.sh        # Copy generated PDFs to Google Drive (ChromeOS)

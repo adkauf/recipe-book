@@ -1,29 +1,21 @@
 """Generate a printable shopping-list PDF from a shopping-list JSON file."""
 
-import argparse
-import json
-import sys
 from datetime import date
-from pathlib import Path
 
-import jsonschema
+from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.lib.pagesizes import LETTER
 from reportlab.platypus import (
     BaseDocTemplate, Flowable, Frame, FrameBreak, HRFlowable, KeepTogether,
     NextPageTemplate, PageTemplate, Paragraph, Spacer,
 )
 
-sys.path.insert(0, str(Path(__file__).parent))
-from layouts import pdf_text  # noqa: E402
-from recipe_to_pdf import load_recipe, register_fonts, validate_recipe  # noqa: E402
-from themes import CLASSIC, THEMES  # noqa: E402
-
-ROOT = Path(__file__).parent.parent
-
-_SCHEMA_PATH = ROOT / "schema" / "shopping-list.json"
-_RECIPES_DIR = ROOT / "data" / "recipes"
+from common import (
+    cli_parser, iso_date_errors, load_json, load_library_recipe, output_path_for,
+    recipe_reference_errors, register_fonts, require_valid, run_cli, schema_errors,
+)
+from layouts import pdf_text
+from themes import CLASSIC, THEMES
 
 _FRACTIONS = {0.25: "¼", 0.5: "½", 0.75: "¾"}
 
@@ -37,34 +29,17 @@ def validate_shopping_list(data, path):
     entries name recipes from the top-level list.
     Returns a list of error strings; empty list means valid.
     """
-    errors = []
-
-    schema = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
-    body   = {k: v for k, v in data.items() if k != "$schema"}
-
-    for err in jsonschema.Draft202012Validator(schema).iter_errors(body):
-        where = " -> ".join(str(p) for p in err.absolute_path) or "(root)"
-        errors.append(f"{path}: {where}: {err.message}")
+    errors = schema_errors(data, "shopping-list", path)
     if errors:
-        return errors
+        return errors  # the checks below rely on the schema's structure
 
-    if "date" in body:
-        try:
-            date.fromisoformat(body["date"])
-        except ValueError:
-            errors.append(f"{path}: date: {body['date']!r} is not a valid ISO date")
-
-    stems = [r["file"] for r in body["recipes"]]
+    errors = iso_date_errors(data, path)
+    stems = [r["file"] for r in data["recipes"]]
     for stem in sorted({s for s in stems if stems.count(s) > 1}):
         errors.append(f"{path}: recipes: {stem!r} is listed more than once")
-    for stem in dict.fromkeys(stems):
-        recipe_file = _RECIPES_DIR / f"{stem}.json"
-        if not recipe_file.exists():
-            errors.append(f"Missing recipe file: data/recipes/{stem}.json")
-            continue
-        errors.extend(validate_recipe(load_recipe(recipe_file), f"data/recipes/{stem}.json"))
+    errors.extend(recipe_reference_errors(stems))
 
-    for s_idx, section in enumerate(body["sections"]):
+    for s_idx, section in enumerate(data["sections"]):
         for i_idx, item in enumerate(section["items"]):
             for stem in item.get("recipes", []):
                 if stem not in stems:
@@ -148,27 +123,27 @@ class CheckItem(Flowable):
     have no ballot-box character.
     """
 
-    INDENT      = 14    # points from the box's left edge to the text
+    INDENT = 14    # points from the box's left edge to the text
     SPACE_AFTER = 3.5   # points below each item
 
     def __init__(self, para, font_size, color):
         super().__init__()
-        self.para        = para
-        self.font_size   = font_size
-        self.color       = color
+        self.para = para
+        self.font_size = font_size
+        self.color = color
         self.para_height = 0
 
     def wrap(self, availWidth, availHeight):  # pylint: disable=invalid-name
         """Size the item to its wrapped paragraph plus trailing space."""
         _, self.para_height = self.para.wrap(availWidth - self.INDENT, availHeight)
-        self.width  = availWidth
+        self.width = availWidth
         self.height = self.para_height + self.SPACE_AFTER
         return self.width, self.height
 
     def draw(self):
         """Draw the paragraph, then the box sitting on its first baseline."""
         self.para.drawOn(self.canv, self.INDENT, self.SPACE_AFTER)
-        box      = self.font_size * 0.62
+        box = self.font_size * 0.62
         baseline = self.SPACE_AFTER + self.para_height - self.font_size
         self.canv.saveState()
         self.canv.setStrokeColor(self.color)
@@ -188,7 +163,7 @@ def _format_date(iso_date):
 def _format_scale(scale):
     """Render a batch multiplier, e.g. 2 -> '×2', 1.5 -> '×1½', 0.5 -> '×½'."""
     whole = int(scale)
-    frac  = _FRACTIONS.get(round(scale - whole, 4))
+    frac = _FRACTIONS.get(round(scale - whole, 4))
     if frac:
         return f"×{whole or ''}{frac}"
     return f"×{scale:g}"
@@ -207,7 +182,7 @@ def _for_line(data):
     """
     parts = []
     for n, ref in enumerate(data["recipes"], start=1):
-        title = load_recipe(_RECIPES_DIR / f'{ref["file"]}.json')["title"]
+        title = load_library_recipe(ref["file"])["title"]
         label = f"<b>{n}</b> {pdf_text(title)}"
         if ref.get("scale", 1) != 1:
             label += f" ({_format_scale(ref['scale'])})"
@@ -251,7 +226,7 @@ def build_header(data, styles, theme):
     """Flowables for the full-width header: title, date, For line, notes."""
     header = [
         Paragraph(pdf_text(data["title"]), styles["title"]),
-        HRFlowable(width="100%", thickness=2,   color=theme.accent, spaceBefore=0, spaceAfter=3),
+        HRFlowable(width="100%", thickness=2, color=theme.accent, spaceBefore=0, spaceAfter=3),
         HRFlowable(width="100%", thickness=0.5, color=theme.accent, spaceBefore=0, spaceAfter=6),
     ]
     if "subtitle" in data:
@@ -291,7 +266,7 @@ def _page_templates(header, margin, gutter):
         return [frame(margin, margin, col_w, top, f"{prefix}-left"),
                 frame(margin + col_w + gutter, margin, col_w, top, f"{prefix}-right")]
 
-    header_top    = page_h - margin
+    header_top = page_h - margin
     header_bottom = header_top - header_h
     return [
         PageTemplate(id="first", pagesize=LETTER, frames=[
@@ -308,16 +283,9 @@ def shopping_list_to_pdf(list_path, output_dir, theme=CLASSIC):
     """Convert a shopping-list JSON file to a PDF and return the output path."""
     register_fonts()
 
-    list_path = Path(list_path)
-    data      = json.loads(list_path.read_text(encoding="utf-8"))
-
-    errors = validate_shopping_list(data, list_path)
-    if errors:
-        raise ValueError("Invalid shopping list:\n" + "\n".join(f"  {e}" for e in errors))
-
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"{list_path.stem}.pdf"
+    data = load_json(list_path)
+    require_valid(validate_shopping_list(data, list_path), "shopping list")
+    output_path = output_path_for(list_path, output_dir)
 
     margin = min(theme.margin, 0.75) * inch
     styles = make_styles(theme)
@@ -338,32 +306,11 @@ def shopping_list_to_pdf(list_path, output_dir, theme=CLASSIC):
 
 def main():
     """Entry point."""
-    parser = argparse.ArgumentParser(
-        description="Generate a shopping-list PDF from a shopping-list JSON file.")
-    parser.add_argument("shopping_list", help="Path to the shopping-list JSON file")
-    parser.add_argument(
-        "-o", "--output-dir",
-        default=None,
-        help="Output directory (default: output/shopping-lists/ relative to project root)",
-    )
-    parser.add_argument(
-        "--theme",
-        choices=list(THEMES),
-        default="classic",
-        help="Visual theme for the PDF (default: classic)",
-    )
-    args = parser.parse_args()
-
-    default_output = ROOT / "output" / "shopping-lists"
-    output_dir     = Path(args.output_dir) if args.output_dir else default_output
-
-    try:
-        output_path = shopping_list_to_pdf(args.shopping_list, output_dir,
-                                           theme=THEMES[args.theme])
-        print(f"Written to {output_path}")
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
+    args = cli_parser(
+        "Generate a shopping-list PDF from a shopping-list JSON file.", "shopping-list",
+        layout_help=None,
+    ).parse_args()
+    run_cli(shopping_list_to_pdf, args.path, args.output_dir, theme=THEMES[args.theme])
 
 
 if __name__ == "__main__":

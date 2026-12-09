@@ -1,27 +1,20 @@
 """Generate a menu-card PDF from a menu JSON file."""
 
-import argparse
-import json
-import sys
 from datetime import date
-from pathlib import Path
+from functools import partial
 
-import jsonschema
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import HRFlowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer
 
-sys.path.insert(0, str(Path(__file__).parent))
-from layouts import LAYOUTS, STANDARD, pdf_text  # noqa: E402
-from recipe_to_pdf import load_recipe, register_fonts, validate_recipe  # noqa: E402
-from themes import CLASSIC, THEMES  # noqa: E402
-
-ROOT = Path(__file__).parent.parent
-
-_MENU_SCHEMA_PATH = ROOT / "schema" / "menu.json"
+from common import (
+    ROOT, cli_parser, iso_date_errors, load_json, load_library_recipe, output_path_for,
+    recipe_reference_errors, register_font_files, register_fonts, require_valid, run_cli,
+    schema_errors,
+)
+from layouts import LAYOUTS, STANDARD, pdf_text
+from themes import CLASSIC, THEMES
 
 # ── Elegant style fonts ────────────────────────────────────────────────────
 # EB Garamond ships as TrueType in the fonts-ebgaramond-extra Debian package.
@@ -32,29 +25,21 @@ _MENU_SCHEMA_PATH = ROOT / "schema" / "menu.json"
 _EB_DIR = "/usr/share/fonts/truetype/ebgaramond"
 
 ELEGANT_FONT_FILES = {
-    "EBGaramond":        f"{_EB_DIR}/EBGaramond12-Regular.ttf",
+    "EBGaramond": f"{_EB_DIR}/EBGaramond12-Regular.ttf",
     "EBGaramond-Italic": f"{_EB_DIR}/EBGaramond12-Italic.ttf",
-    "Z003":              str(ROOT / "fonts" / "Z003-MediumItalic.ttf"),
+    "Z003": str(ROOT / "fonts" / "Z003-MediumItalic.ttf"),
 }
 
 # The chancery face renders only the menu title; body text stays EB Garamond.
 ELEGANT_TITLE_FONT = "Z003"
 
-_FLEURON      = "❦"          # ❦ floral heart
+_FLEURON = "❦"          # ❦ floral heart
 _FLEURON_PAIR = "☙ ❧"   # ☙ ❧ mirrored pair
 
 
 def register_elegant_fonts():
-    """Register the EB Garamond faces used by the elegant style."""
-    missing = [path for path in ELEGANT_FONT_FILES.values() if not Path(path).exists()]
-    if missing:
-        raise FileNotFoundError(
-            "Font file(s) not found: "
-            + ", ".join(missing)
-            + " — install the fonts-ebgaramond-extra package."
-        )
-    for name, path in ELEGANT_FONT_FILES.items():
-        pdfmetrics.registerFont(TTFont(name, path))
+    """Register the EB Garamond and chancery faces used by the elegant style."""
+    register_font_files(ELEGANT_FONT_FILES, "install the fonts-ebgaramond-extra package.")
 
 
 # ── Validation ─────────────────────────────────────────────────────────────
@@ -65,56 +50,35 @@ def validate_menu(menu, menu_path):
     and validate each referenced recipe against the recipe schema.
     Returns a list of error strings; empty list means valid.
     """
-    errors = []
+    return (
+        schema_errors(menu, "menu", menu_path)
+        + iso_date_errors(menu, menu_path)
+        + recipe_reference_errors(menu_recipe_stems(menu))
+    )
 
-    schema    = json.loads(_MENU_SCHEMA_PATH.read_text(encoding="utf-8"))
-    menu_data = {k: v for k, v in menu.items() if k != "$schema"}
 
-    for err in jsonschema.Draft202012Validator(schema).iter_errors(menu_data):
-        path = " -> ".join(str(p) for p in err.absolute_path) or "(root)"
-        if err.context:
-            message = " OR ".join(sorted({sub.message for sub in err.context}))
-        else:
-            message = err.message
-        errors.append(f"{menu_path}: {path}: {message}")
-
-    if "date" in menu_data:
-        try:
-            date.fromisoformat(menu_data["date"])
-        except ValueError:
-            errors.append(f"{menu_path}: date: {menu_data['date']!r} is not a valid ISO date")
-
-    for meal in menu_data.get("meals", []):
+def menu_recipe_stems(menu):
+    """Yield the library-recipe stem of every dish that references one."""
+    for meal in menu.get("meals", []):
         for course in meal.get("courses", []):
             for dish in course.get("dishes", []):
-                if "file" not in dish:
-                    continue
-                recipe_file = ROOT / "data" / "recipes" / f'{dish["file"]}.json'
-                if not recipe_file.exists():
-                    errors.append(f"Missing recipe file: data/recipes/{dish['file']}.json")
-                    continue
-                recipe = load_recipe(recipe_file)
-                errors.extend(validate_recipe(recipe, f'data/recipes/{dish["file"]}.json'))
-
-    return errors
+                if "file" in dish:
+                    yield dish["file"]
 
 
 # ── Styles ─────────────────────────────────────────────────────────────────
 
 def make_menu_styles(theme):
-    """Return the style dict for the centered menu-card presentation."""
+    """Return the style dict for the centered menu-card presentation.
+
+    The title and meta lines match a recipe's, so the card reads as part
+    of the same collection.
+    """
     b = theme.body_size
     t = theme.title_size
+    recipe_styles = STANDARD.make_styles(theme)
     return {
-        "title": ParagraphStyle(
-            "MenuTitle",
-            fontName=theme.body_font_bold,
-            fontSize=t,
-            leading=t + 6,
-            alignment=TA_CENTER,
-            textColor=theme.text,
-            spaceAfter=8,
-        ),
+        "title": ParagraphStyle("MenuTitle", parent=recipe_styles["title"]),
         "subtitle": ParagraphStyle(
             "MenuSubtitle",
             fontName=theme.body_font_italic,
@@ -123,14 +87,7 @@ def make_menu_styles(theme):
             alignment=TA_CENTER,
             textColor=theme.medium,
         ),
-        "meta": ParagraphStyle(
-            "MenuMeta",
-            fontName=theme.body_font_italic,
-            fontSize=b - 0.5,
-            leading=b + 3.5,
-            alignment=TA_CENTER,
-            textColor=theme.light,
-        ),
+        "meta": ParagraphStyle("MenuMeta", parent=recipe_styles["meta"]),
         "description": ParagraphStyle(
             "MenuDescription",
             fontName=theme.body_font,
@@ -148,14 +105,7 @@ def make_menu_styles(theme):
             textColor=theme.text,
             charSpace=3,
         ),
-        "meal_time": ParagraphStyle(
-            "MenuMealTime",
-            fontName=theme.body_font_italic,
-            fontSize=b - 0.5,
-            leading=b + 3.5,
-            alignment=TA_CENTER,
-            textColor=theme.light,
-        ),
+        "meal_time": ParagraphStyle("MenuMealTime", parent=recipe_styles["meta"]),
         "course_header": ParagraphStyle(
             "MenuCourseHeader",
             fontName=theme.header_font_bold,
@@ -181,15 +131,7 @@ def make_menu_styles(theme):
             alignment=TA_CENTER,
             textColor=theme.light,
         ),
-        "note_item": ParagraphStyle(
-            "MenuNoteItem",
-            fontName=theme.body_font_italic,
-            fontSize=b - 0.5,
-            leading=b + 3.5,
-            alignment=TA_CENTER,
-            textColor=theme.light,
-            spaceBefore=3,
-        ),
+        "note_item": ParagraphStyle("MenuNoteItem", parent=recipe_styles["meta"], spaceBefore=3),
     }
 
 
@@ -290,7 +232,7 @@ def _elegant_frame(canvas, doc, theme):
     """Double hairline border frame drawn on every page."""
     page_w, page_h = doc.pagesize
     inset = 0.45 * inch
-    gap   = 5
+    gap = 5
     canvas.saveState()
     canvas.setStrokeColor(theme.text)
     canvas.setLineWidth(1.0)
@@ -324,7 +266,7 @@ def _menu_meta_parts(menu):
 def _dish_title(dish):
     """Display title for a dish: the referenced recipe's title, or its name."""
     if "file" in dish:
-        return load_recipe(ROOT / "data" / "recipes" / f'{dish["file"]}.json')["title"]
+        return load_library_recipe(dish["file"])["title"]
     return dish["name"]
 
 
@@ -369,7 +311,7 @@ def build_menu_story(menu, styles, theme):
     story = []
 
     story.append(Paragraph(pdf_text(menu["title"]), styles["title"]))
-    story.append(HRFlowable(width="100%", thickness=2,   color=theme.accent,
+    story.append(HRFlowable(width="100%", thickness=2, color=theme.accent,
                             spaceBefore=0, spaceAfter=3))
     story.append(HRFlowable(width="100%", thickness=0.5, color=theme.accent,
                             spaceBefore=0, spaceAfter=8))
@@ -476,16 +418,9 @@ def menu_to_pdf(menu_path, output_dir, theme=CLASSIC, layout=STANDARD, style="cl
     if style == "elegant":
         register_elegant_fonts()
 
-    menu_path = Path(menu_path)
-    menu      = json.loads(menu_path.read_text(encoding="utf-8"))
-
-    errors = validate_menu(menu, menu_path)
-    if errors:
-        raise ValueError("Invalid menu:\n" + "\n".join(f"  {e}" for e in errors))
-
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"{menu_path.stem}.pdf"
+    menu = load_json(menu_path)
+    require_valid(validate_menu(menu, menu_path), "menu")
+    output_path = output_path_for(menu_path, output_dir)
 
     if style == "elegant":
         h_margin, v_margin = 1.1 * inch, 0.8 * inch
@@ -509,8 +444,7 @@ def menu_to_pdf(menu_path, output_dir, theme=CLASSIC, layout=STANDARD, style="cl
 
     if style == "elegant":
         story = build_elegant_story(menu, make_elegant_styles(theme))
-        def draw_frame(canvas, doc_):
-            _elegant_frame(canvas, doc_, theme)
+        draw_frame = partial(_elegant_frame, theme=theme)
         doc.build(story, onFirstPage=draw_frame, onLaterPages=draw_frame)
     else:
         styles = make_menu_styles(theme)
@@ -522,24 +456,9 @@ def menu_to_pdf(menu_path, output_dir, theme=CLASSIC, layout=STANDARD, style="cl
 
 def main():
     """Entry point."""
-    parser = argparse.ArgumentParser(description="Generate a menu-card PDF from a menu JSON file.")
-    parser.add_argument("menu", help="Path to the menu JSON file")
-    parser.add_argument(
-        "-o", "--output-dir",
-        default=None,
-        help="Output directory (default: output/menus/ relative to project root)",
-    )
-    parser.add_argument(
-        "--theme",
-        choices=list(THEMES),
-        default="classic",
-        help="Visual theme for the PDF (default: classic)",
-    )
-    parser.add_argument(
-        "--layout",
-        choices=list(LAYOUTS),
-        default="standard",
-        help="Accepted for CLI consistency; menus use only the layout's page size",
+    parser = cli_parser(
+        "Generate a menu-card PDF from a menu JSON file.", "menu",
+        layout_help="Accepted for CLI consistency; menus use only the layout's page size",
     )
     parser.add_argument(
         "--style",
@@ -549,22 +468,8 @@ def main():
              "elegant is an EB Garamond card with a border frame (default: classic)",
     )
     args = parser.parse_args()
-
-    default_output = ROOT / "output" / "menus"
-    output_dir     = Path(args.output_dir) if args.output_dir else default_output
-
-    try:
-        output_path = menu_to_pdf(
-            args.menu,
-            output_dir,
-            theme=THEMES[args.theme],
-            layout=LAYOUTS[args.layout],
-            style=args.style,
-        )
-        print(f"Written to {output_path}")
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
+    run_cli(menu_to_pdf, args.path, args.output_dir, theme=THEMES[args.theme],
+            layout=LAYOUTS[args.layout], style=args.style)
 
 
 if __name__ == "__main__":

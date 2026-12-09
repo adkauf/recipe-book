@@ -14,20 +14,17 @@ JSON files.
 """
 
 import glob
-import json
 import sys
 import unicodedata
 from pathlib import Path
 
 from reportlab.pdfbase.ttfonts import TTFontFile
 
-from menu_to_pdf import ELEGANT_FONT_FILES, ELEGANT_TITLE_FONT
-from recipe_to_pdf import FONT_FILES
+from common import FONT_FILES, RECIPES_DIR, ROOT, load_json, load_library_recipe
+from layouts import FALLBACK_FONT, is_fallback_char
+from menu_to_pdf import ELEGANT_FONT_FILES, ELEGANT_TITLE_FONT, menu_recipe_stems
 from themes import THEMES
 
-ROOT = Path(__file__).parent.parent
-
-_FALLBACK_FONT = "DejaVuSerif"
 # Fonts that render JSON text: every theme's body faces.
 _BODY_FONTS = sorted({
     face
@@ -39,11 +36,6 @@ _BODY_FONTS = sorted({
         theme.body_font_bold_italic,
     )
 })
-
-
-def _is_fallback_char(ch):
-    """True if layouts.pdf_text routes this character to the fallback font."""
-    return 0x2150 <= ord(ch) <= 0x218F
 
 
 def _text_chars(value):
@@ -63,19 +55,32 @@ def _text_chars(value):
 _ELEGANT_BODY_FONTS = sorted(set(ELEGANT_FONT_FILES) - {ELEGANT_TITLE_FONT})
 
 
-def _menu_extra_chars(menu_file):
+def _menu_extra_chars(menu):
     """Yield characters a menu renders that come from referenced recipes."""
-    with open(menu_file, encoding="utf-8") as fh:
-        menu = json.load(fh)
-    for meal in menu.get("meals", []):
-        for course in meal.get("courses", []):
-            for dish in course.get("dishes", []):
-                if "file" not in dish:
-                    continue
-                recipe_file = ROOT / "data" / "recipes" / f'{dish["file"]}.json'
-                if recipe_file.exists():
-                    with open(recipe_file, encoding="utf-8") as rfh:
-                        yield from _text_chars(json.load(rfh).get("title", ""))
+    for stem in menu_recipe_stems(menu):
+        if (RECIPES_DIR / f"{stem}.json").exists():
+            yield from _text_chars(load_library_recipe(stem).get("title", ""))
+
+
+def _collect_chars(globs):
+    """Return {char: first file it was seen in} for general, menu, and
+    menu-title text. Menus are tracked separately because their text renders
+    in the elegant fonts too, and menu titles render in the chancery font."""
+    seen, menu_seen, title_seen = {}, {}, {}
+    for pattern in globs:
+        is_menu = pattern.startswith("data/menus/")
+        target = menu_seen if is_menu else seen
+        for f in sorted(glob.glob(str(ROOT / pattern))):
+            name = Path(f).name
+            data = load_json(f)
+            for ch in _text_chars(data):
+                target.setdefault(ch, name)
+            if is_menu:
+                for ch in _menu_extra_chars(data):
+                    target.setdefault(ch, name)
+                for ch in _text_chars(data.get("title", "")):
+                    title_seen.setdefault(ch, name)
+    return seen, menu_seen, title_seen
 
 
 def check_glyphs(globs=(
@@ -88,47 +93,26 @@ def check_glyphs(globs=(
 
     Book, menu, and shopping-list files are checked too: their titles,
     descriptions, section titles, dish/item names, and notes all render into
-    the PDF in the same body fonts. Menu text (including the titles of recipes a menu references)
-    additionally renders in the elegant style's EB Garamond faces, so it is
-    checked against those as well.
+    the PDF in the same body fonts. Menu text (including the titles of
+    recipes a menu references) additionally renders in the elegant style's
+    EB Garamond faces, so it is checked against those as well.
     """
     coverage = {
         name: TTFontFile(path).charToGlyph
         for name, path in {**FONT_FILES, **ELEGANT_FONT_FILES}.items()
     }
-
-    # char -> first file it was seen in; menus tracked separately because
-    # their text renders in the elegant fonts too, and menu titles render
-    # in the chancery title font.
-    seen       = {}
-    menu_seen  = {}
-    title_seen = {}
-    for pattern in globs:
-        target = menu_seen if pattern.startswith("data/menus/") else seen
-        for f in sorted(glob.glob(str(ROOT / pattern))):
-            with open(f, encoding="utf-8") as fh:
-                data = json.load(fh)
-            for ch in _text_chars(data):
-                target.setdefault(ch, Path(f).name)
-            if target is menu_seen:
-                for ch in _menu_extra_chars(f):
-                    target.setdefault(ch, Path(f).name)
-                for ch in _text_chars(data.get("title", "")):
-                    title_seen.setdefault(ch, Path(f).name)
-
-    errors = []
+    seen, menu_seen, title_seen = _collect_chars(globs)
     checks = [
         (seen, _BODY_FONTS),
         (menu_seen, _BODY_FONTS + _ELEGANT_BODY_FONTS),
         (title_seen, [ELEGANT_TITLE_FONT]),
     ]
+
+    errors = []
     reported = set()
     for chars, body_fonts in checks:
         for ch, first_file in sorted(chars.items()):
-            if _is_fallback_char(ch):
-                fonts_needed = [_FALLBACK_FONT]
-            else:
-                fonts_needed = body_fonts
+            fonts_needed = [FALLBACK_FONT] if is_fallback_char(ch) else body_fonts
             missing = [name for name in fonts_needed
                        if ord(ch) not in coverage[name] and (ch, name) not in reported]
             if missing:
