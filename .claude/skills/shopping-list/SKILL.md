@@ -58,6 +58,12 @@ The script only groups identical names. You do the merging:
   bunches, citrus juice → whole fruit (~2 tbsp per lime, ~3 tbsp per
   lemon, ~⅓ cup per orange), flour and sugar → bag size. Canned goods
   stay as `1 (28-ounce) can`.
+- **Pick the smallest common package that covers the need.** Convert
+  the total to weight before choosing a size, and don't guess. Powdered
+  sugar is ~120 g/cup, so 2 cups (~240 g) fits in a 1-pound bag, not a
+  2-pound one. Granulated sugar ~200 g/cup, packed brown sugar
+  ~220 g/cup, flour ~120 g/cup (1 pound ≈ 454 g). Go up a size only
+  when the smaller package truly falls short.
 - **Keep the real need in `note`** when the purchase unit hides it:
   `"quantity": "2 heads", "note": "about 21 cloves"`. For weighed baking
   and fermentation ingredients, always note the gram total
