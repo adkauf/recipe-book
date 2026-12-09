@@ -24,7 +24,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-ROOT        = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[3]
 RECIPES_DIR = ROOT / "data" / "recipes"
 
 _VULGAR = {
@@ -34,8 +34,8 @@ _VULGAR = {
     "⅕": Fraction(1, 5), "⅙": Fraction(1, 6),
 }
 _TO_VULGAR = {v: k for k, v in _VULGAR.items()}
-_NUMBER    = r"(?:\d+(?:\.\d+)?)?\s*[" + "".join(_VULGAR) + r"]?|\d+\s+\d+/\d+|\d+/\d+"
-_RANGE     = re.compile(rf"^\s*({_NUMBER})\s*(?:-|–|to)\s*({_NUMBER})\s*$")
+_NUMBER = r"(?:\d+(?:\.\d+)?)?\s*[" + "".join(_VULGAR) + r"]?|\d+\s+\d+/\d+|\d+/\d+"
+_RANGE = re.compile(rf"^\s*({_NUMBER})\s*(?:-|–|to)\s*({_NUMBER})\s*$")
 
 
 def _parse_number(text):

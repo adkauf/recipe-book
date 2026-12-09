@@ -1,26 +1,25 @@
 """Compile a recipe book JSON definition into a single PDF."""
 
-import argparse
-import json
-import sys
 import tempfile
 from pathlib import Path
 
-import jsonschema
 from PIL import Image as PILImage
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
-from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.platypus import Flowable, HRFlowable, Image, NextPageTemplate, PageBreak, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import (
+    Flowable, HRFlowable, Image, NextPageTemplate, PageBreak, Paragraph,
+    SimpleDocTemplate, Spacer,
+)
 from reportlab.platypus.tableofcontents import TableOfContents
 
-sys.path.insert(0, str(Path(__file__).parent))
-from layouts import LAYOUTS, STANDARD, pdf_text  # noqa: E402
-from recipe_to_pdf import load_recipe, register_fonts, validate_recipe  # noqa: E402
-from themes import CLASSIC, THEMES  # noqa: E402
-
-ROOT = Path(__file__).parent.parent
+from common import cli_parser, output_path_for, register_fonts, run_cli
+from layouts import LAYOUTS, STANDARD, double_rule, pdf_text
+from themes import CLASSIC, THEMES
+from validation import (
+    ROOT, load_json, load_library_recipe, recipe_reference_errors, require_valid,
+    schema_errors,
+)
 
 
 class _FrontMatterEnd(Flowable):
@@ -29,10 +28,11 @@ class _FrontMatterEnd(Flowable):
     the TOC may grow beyond one page in a large book."""
 
     def wrap(self, availWidth, availHeight):
+        """Take up no space."""
         return 0, 0
 
     def draw(self):
-        pass
+        """Draw nothing."""
 
 
 # ── Custom document template ────────────────────────────────────────────────
@@ -40,10 +40,10 @@ class _FrontMatterEnd(Flowable):
 class BookDocTemplate(SimpleDocTemplate):
     """SimpleDocTemplate extended with TOC registration and page numbering."""
 
-    def __init__(self, *args, theme, layout, **kwargs):
-        self._theme       = theme
-        self._layout      = layout
-        self._sbs_templates = []  # populated by configure_book_doc for sidebyside layout
+    def __init__(self, *args, theme, layout, extra_templates=(), **kwargs):
+        self._theme = theme
+        self._layout = layout
+        self._extra_templates = extra_templates  # the layout's book_page_templates
         self._front_matter_pages = None  # set when _FrontMatterEnd is laid out
         super().__init__(*args, **kwargs)
 
@@ -52,7 +52,7 @@ class BookDocTemplate(SimpleDocTemplate):
         # After SimpleDocTemplate appends its First/Later single-column templates,
         # append the layout's recipe templates so pageTemplates[0] stays First.
         if any(t.id == "Later" for t in pageTemplates):
-            for t in self._sbs_templates:
+            for t in self._extra_templates:
                 if not any(pt.id == t.id for pt in self.pageTemplates):
                     super().addPageTemplates([t])
 
@@ -86,9 +86,9 @@ class BookDocTemplate(SimpleDocTemplate):
         if not isinstance(flowable, Paragraph):
             return
         style_name = flowable.style.name
-        text       = flowable.getPlainText()
-        front      = self._front_matter_pages or 0
-        page       = max(1, self.page - front)
+        text = flowable.getPlainText()
+        front = self._front_matter_pages or 0
+        page = max(1, self.page - front)
         if style_name == "SectionDividerTitle":
             # The divider renders the title uppercased; use the original
             # string for the TOC rather than round-tripping through case
@@ -108,25 +108,12 @@ def validate_book(book, book_path):
     and validate each referenced recipe against the recipe schema.
     Returns a list of error strings; empty list means valid.
     """
-    errors = []
-
-    schema    = json.loads((ROOT / "schema/book.json").read_text(encoding="utf-8"))
-    book_data = {k: v for k, v in book.items() if k != "$schema"}
-
-    for err in jsonschema.Draft202012Validator(schema).iter_errors(book_data):
-        path = " -> ".join(str(p) for p in err.absolute_path) or "(root)"
-        errors.append(f"{book_path}: {path}: {err.message}")
-
-    for section in book_data.get("sections", []):
-        for ref in section.get("recipes", []):
-            recipe_file = ROOT / "data" / "recipes" / f'{ref["file"]}.json'
-            if not recipe_file.exists():
-                errors.append(f"Missing recipe file: data/recipes/{ref['file']}.json")
-                continue
-            recipe = load_recipe(recipe_file)
-            errors.extend(validate_recipe(recipe, f'data/recipes/{ref["file"]}.json'))
-
-    return errors
+    stems = [
+        ref["file"]
+        for section in book.get("sections", [])
+        for ref in section.get("recipes", [])
+    ]
+    return schema_errors(book, "book", book_path) + recipe_reference_errors(stems)
 
 
 # ── Extended styles ────────────────────────────────────────────────────────
@@ -221,9 +208,8 @@ def _flatten_image(path):
     pil_img = PILImage.open(path).convert("RGBA")
     bg = PILImage.new("RGB", pil_img.size, (255, 255, 255))
     bg.paste(pil_img, mask=pil_img.split()[3])
-    tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
-    tmp.close()
-    bg.save(tmp.name, format="JPEG", quality=95)
+    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+        bg.save(tmp, format="JPEG", quality=95)
     return tmp.name
 
 
@@ -233,12 +219,11 @@ def cover_page(book, styles, theme, layout, cover_image_path=None):
     """Return flowables for the cover page followed by a PageBreak."""
     page_w, page_h = layout.page_size
     margin = theme.margin * inch
-    story  = []
+    story = []
 
     story.append(Spacer(1, (page_h * 0.28) - margin))
     story.append(Paragraph(pdf_text(book["title"]), styles["cover_title"]))
-    story.append(HRFlowable(width="100%", thickness=2,   color=theme.accent, spaceBefore=10, spaceAfter=3))
-    story.append(HRFlowable(width="100%", thickness=0.5, color=theme.accent, spaceBefore=0,  spaceAfter=10))
+    story.extend(double_rule(theme, space_before=10, space_after=10))
 
     if "subtitle" in book:
         story.append(Paragraph(pdf_text(book["subtitle"]), styles["cover_subtitle"]))
@@ -248,12 +233,12 @@ def cover_page(book, styles, theme, layout, cover_image_path=None):
         story.append(Paragraph(pdf_text(book["description"]), styles["cover_description"]))
 
     if cover_image_path:
-        img   = Image(cover_image_path)
+        img = Image(cover_image_path)
         max_w = page_w - 2 * margin
         max_h = page_h * 0.28
         # Never upscale a small image past its natural size.
         scale = min(1.0, max_w / img.drawWidth, max_h / img.drawHeight)
-        img.drawWidth  *= scale
+        img.drawWidth *= scale
         img.drawHeight *= scale
         img.hAlign = "CENTER"
         story.append(Spacer(1, 0.25 * inch))
@@ -310,8 +295,7 @@ def toc_page(styles, theme, layout):
     return [
         Spacer(1, (page_h * 0.15) - margin),
         Paragraph("Contents", styles["toc_heading"]),
-        HRFlowable(width="100%", thickness=2,   color=theme.accent, spaceBefore=8, spaceAfter=3),
-        HRFlowable(width="100%", thickness=0.5, color=theme.accent, spaceBefore=0, spaceAfter=20),
+        *double_rule(theme, space_before=8, space_after=20),
         toc,
         PageBreak(),
     ]
@@ -323,13 +307,14 @@ def section_divider(section, styles, theme, layout, next_template=None):
     """Return flowables for a section break page followed by a PageBreak."""
     _, page_h = layout.page_size
     margin = theme.margin * inch
-    story  = []
+    story = []
 
     story.append(Spacer(1, (page_h * 0.42) - margin))
     title_para = Paragraph(pdf_text(section["title"].upper()), styles["section_divider_title"])
     title_para.toc_label = section["title"]  # original case for the TOC entry
     story.append(title_para)
-    story.append(HRFlowable(width="60%", thickness=0.75, color=theme.accent, spaceBefore=12, spaceAfter=0))
+    story.append(HRFlowable(width="60%", thickness=0.75, color=theme.accent,
+                            spaceBefore=12, spaceAfter=0))
 
     if "description" in section:
         story.append(Spacer(1, 0.2 * inch))
@@ -343,32 +328,19 @@ def section_divider(section, styles, theme, layout, next_template=None):
 
 # ── Compiler ────────────────────────────────────────────────────────────────
 
-def compile_book(book_path, output_dir, theme=CLASSIC, layout=STANDARD):
-    """Compile a book JSON into a single PDF and return the output path."""
-    register_fonts()
-
-    book_path = Path(book_path)
-    book      = json.loads(book_path.read_text(encoding="utf-8"))
-
-    errors = validate_book(book, book_path)
-    if errors:
-        raise ValueError("Invalid book:\n" + "\n".join(f"  {e}" for e in errors))
-
-    output_dir  = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"{book_path.stem}.pdf"
-
-    keywords = [book.get("theme", ""), "cookbook", book.get("author", "")]
-    keywords = [k for k in keywords if k]
-
-    page_w, _ = layout.page_size
-    margin     = theme.margin * inch
-    text_width = page_w - 2 * margin
-
-    doc = BookDocTemplate(
+def _book_doc(book, output_path, theme, layout, recipes):
+    """Return the BookDocTemplate for book, with the layout's page templates."""
+    margin = theme.margin * inch
+    keywords = [k for k in (book.get("theme", ""), "cookbook", book.get("author", "")) if k]
+    recipe_data = [
+        (recipes[ref["file"]]["title"], ref.get("note"))
+        for section in book["sections"] for ref in section["recipes"]
+    ]
+    return BookDocTemplate(
         str(output_path),
         theme=theme,
         layout=layout,
+        extra_templates=layout.book_page_templates(theme, recipe_data),
         pagesize=layout.page_size,
         leftMargin=margin,
         rightMargin=margin,
@@ -380,71 +352,70 @@ def compile_book(book_path, output_dir, theme=CLASSIC, layout=STANDARD):
         keywords=", ".join(keywords),
     )
 
+
+def _book_recipe(ref, recipe, styles, theme, layout):
+    """Return flowables for one book recipe, led by its editorial note if any."""
+    text_width = layout.page_size[0] - 2 * (theme.margin * inch)
+    note_flowables = []
+    if ref.get("note"):
+        note_flowables = [
+            Paragraph(pdf_text(f'"{ref["note"]}"'), styles["editorial_note"]),
+            Spacer(1, 0.15 * inch),
+        ]
+    recipe_story = layout.build_story(recipe, styles, text_width, theme)
+    return layout.wrap_book_recipe(recipe_story, note_flowables)
+
+
+def _book_body(book, recipes, styles, theme, layout):
+    """Return flowables for each section's divider (if titled) and recipes,
+    with the page breaks between them."""
+    story = []
+    recipe_idx = 0
+    for section in book["sections"]:
+        for r_idx, ref in enumerate(section["recipes"]):
+            opens_divider = r_idx == 0 and section.get("title")
+            if recipe_idx:  # break the page after the previous recipe
+                if opens_divider:
+                    story.extend(layout.section_divider_break())
+                else:
+                    story.extend(layout.book_page_break(recipe_idx))
+            if opens_divider:
+                story.extend(section_divider(
+                    section, styles, theme, layout,
+                    next_template=layout.recipe_first_template_name(recipe_idx),
+                ))
+            story.extend(_book_recipe(ref, recipes[ref["file"]], styles, theme, layout))
+            recipe_idx += 1
+    return story
+
+
+def compile_book(book_path, output_dir, theme=CLASSIC, layout=STANDARD):
+    """Compile a book JSON into a single PDF and return the output path."""
+    register_fonts()
+
+    book = load_json(book_path)
+    require_valid(validate_book(book, book_path), "book")
+    output_path = output_path_for(book_path, output_dir)
+
     # Load each referenced recipe once; validation already confirmed the
     # files exist and are well-formed.
     recipes = {
-        ref["file"]: load_recipe(ROOT / "data" / "recipes" / f'{ref["file"]}.json')
+        ref["file"]: load_library_recipe(ref["file"])
         for section in book["sections"] for ref in section["recipes"]
     }
+    doc = _book_doc(book, output_path, theme, layout, recipes)
+    styles = make_book_styles(layout.make_styles(theme), theme)
 
-    recipe_data = [
-        (recipes[ref["file"]]["title"], ref.get("note"))
-        for section in book["sections"] for ref in section["recipes"]
-    ]
-    layout.configure_book_doc(doc, theme, recipe_data=recipe_data)
-
-    base_styles = layout.make_styles(theme)
-    styles      = make_book_styles(base_styles, theme)
-
-    tmp_image = None
-    if "cover_image" in book:
-        image_path = ROOT / book["cover_image"]
-        if image_path.exists():
-            tmp_image = _flatten_image(image_path)
-
-    story = [NextPageTemplate("Later")]  # ensure cover/TOC use single-column template
-    story.extend(cover_page(book, styles, theme, layout, cover_image_path=tmp_image))
-    story.extend(toc_page(styles, theme, layout))
-    story.append(_FrontMatterEnd())  # first content page starts here
-
-    sections      = book["sections"]
-    total_recipes = sum(len(s["recipes"]) for s in sections)
-    recipe_idx    = 0
-
-    for s_idx, section in enumerate(sections):
-        if section.get("title"):
-            story.extend(section_divider(section, styles, theme, layout,
-                                         next_template=layout.recipe_first_template_name(recipe_idx)))
-
-        refs = section["recipes"]
-        for r_idx, ref in enumerate(refs):
-            recipe = recipes[ref["file"]]
-
-            note_flowables = []
-            if ref.get("note"):
-                note_flowables = [
-                    Paragraph(pdf_text(f'"{ref["note"]}"'), styles["editorial_note"]),
-                    Spacer(1, 0.15 * inch),
-                ]
-
-            recipe_story = layout.build_story(recipe, styles, text_width, theme)
-            story.extend(layout.wrap_book_recipe(recipe_story, note_flowables))
-
-            recipe_idx += 1
-            if recipe_idx < total_recipes:
-                last_in_section = (r_idx == len(refs) - 1)
-                next_section_has_divider = (
-                    last_in_section
-                    and s_idx + 1 < len(sections)
-                    and sections[s_idx + 1].get("title")
-                )
-                if next_section_has_divider:
-                    story.extend(layout.section_divider_break())
-                else:
-                    story.extend(layout.book_page_break(next_recipe_idx=recipe_idx))
-
+    image_path = ROOT / book["cover_image"] if "cover_image" in book else None
+    tmp_image = _flatten_image(image_path) if image_path and image_path.exists() else None
     try:
-        doc.multiBuild(story)
+        doc.multiBuild([
+            NextPageTemplate("Later"),  # cover and TOC use the single-column template
+            *cover_page(book, styles, theme, layout, cover_image_path=tmp_image),
+            *toc_page(styles, theme, layout),
+            _FrontMatterEnd(),  # first content page starts here
+            *_book_body(book, recipes, styles, theme, layout),
+        ])
     finally:
         if tmp_image:
             Path(tmp_image).unlink(missing_ok=True)
@@ -455,41 +426,9 @@ def compile_book(book_path, output_dir, theme=CLASSIC, layout=STANDARD):
 
 def main():
     """Entry point."""
-    parser = argparse.ArgumentParser(description="Compile a recipe book JSON into a PDF.")
-    parser.add_argument("book", help="Path to the book JSON file")
-    parser.add_argument(
-        "-o", "--output-dir",
-        default=None,
-        help="Output directory (default: output/books/ relative to project root)",
-    )
-    parser.add_argument(
-        "--theme",
-        choices=list(THEMES),
-        default="classic",
-        help="Visual theme for the PDF (default: classic)",
-    )
-    parser.add_argument(
-        "--layout",
-        choices=list(LAYOUTS),
-        default="standard",
-        help="Page layout for the PDF (default: standard)",
-    )
-    args = parser.parse_args()
-
-    default_output = ROOT / "output" / "books"
-    output_dir     = Path(args.output_dir) if args.output_dir else default_output
-
-    try:
-        output_path = compile_book(
-            args.book,
-            output_dir,
-            theme=THEMES[args.theme],
-            layout=LAYOUTS[args.layout],
-        )
-        print(f"Written to {output_path}")
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
+    args = cli_parser("Compile a recipe book JSON into a PDF.", "book").parse_args()
+    run_cli(compile_book, args.path, args.output_dir,
+            theme=THEMES[args.theme], layout=LAYOUTS[args.layout])
 
 
 if __name__ == "__main__":
