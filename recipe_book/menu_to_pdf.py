@@ -8,13 +8,13 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.platypus import HRFlowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer
 
-from common import (
-    ROOT, cli_parser, iso_date_errors, load_json, load_library_recipe, output_path_for,
-    recipe_reference_errors, register_font_files, register_fonts, require_valid, run_cli,
-    schema_errors,
-)
+from common import cli_parser, output_path_for, register_font_files, register_fonts, run_cli
 from layouts import LAYOUTS, STANDARD, pdf_text
 from themes import CLASSIC, THEMES
+from validation import (
+    ROOT, iso_date_errors, load_json, load_library_recipe, recipe_reference_errors,
+    require_valid, schema_errors,
+)
 
 # ── Elegant style fonts ────────────────────────────────────────────────────
 # EB Garamond ships as TrueType in the fonts-ebgaramond-extra Debian package.

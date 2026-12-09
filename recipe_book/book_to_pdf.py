@@ -13,12 +13,13 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
-from common import (
-    ROOT, cli_parser, load_json, load_library_recipe, output_path_for,
-    recipe_reference_errors, register_fonts, require_valid, run_cli, schema_errors,
-)
+from common import cli_parser, output_path_for, register_fonts, run_cli
 from layouts import LAYOUTS, STANDARD, double_rule, pdf_text
 from themes import CLASSIC, THEMES
+from validation import (
+    ROOT, load_json, load_library_recipe, recipe_reference_errors, require_valid,
+    schema_errors,
+)
 
 
 class _FrontMatterEnd(Flowable):

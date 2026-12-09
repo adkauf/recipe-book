@@ -2,12 +2,10 @@
 
 from reportlab.lib.units import inch
 
-from common import (
-    cli_parser, load_json, output_path_for, register_fonts, require_valid, run_cli,
-    validate_recipe,
-)
+from common import cli_parser, output_path_for, register_fonts, run_cli
 from layouts import LAYOUTS, STANDARD
 from themes import CLASSIC, THEMES
+from validation import load_json, require_valid, validate_recipe
 
 
 def recipe_to_pdf(recipe_path, output_dir, theme=CLASSIC, layout=STANDARD):

@@ -20,10 +20,11 @@ from pathlib import Path
 
 from reportlab.pdfbase.ttfonts import TTFontFile
 
-from common import FONT_FILES, RECIPES_DIR, ROOT, load_json, load_library_recipe
+from common import FONT_FILES
 from layouts import FALLBACK_FONT, is_fallback_char
 from menu_to_pdf import ELEGANT_FONT_FILES, ELEGANT_TITLE_FONT, menu_recipe_stems
 from themes import THEMES
+from validation import RECIPES_DIR, ROOT, load_json, load_library_recipe
 
 # Fonts that render JSON text: every theme's body faces.
 _BODY_FONTS = sorted({
